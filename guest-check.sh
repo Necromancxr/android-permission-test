@@ -33,6 +33,7 @@ hw.lcd.width=720
 hw.lcd.height=1280
 hw.lcd.density=320
 hw.keyboard=yes
+hw.gsmModem=no
 image.sysdir.1=system-images/android-35/default/x86_64/
 tag.id=default
 tag.display=Default
@@ -42,7 +43,7 @@ adb=/opt/android/platform-tools/adb
 emu=/opt/android/emulator/emulator
 "$emu" -accel-check
 "$emu" @baseline -accel on -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot \
-  -gpu swiftshader_indirect -camera-back none -camera-front none -no-metrics > /work/emulator.log 2>&1 &
+  -feature -Wifi,-VirtioWifi -gpu swiftshader_indirect -camera-back none -camera-front none -no-metrics > /work/emulator.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 booted=''
@@ -61,11 +62,11 @@ test "$("${device[@]}" getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
 "${device[@]}" svc data disable
 real_defaults() {
   # Android netd keeps a default route to its dummy interface even offline.
-  # Accept that sink only after checking the interface type in the guest.
+  # Accept that sink only when sysfs identifies it as a virtual device.
   awk '$1 == "default" && !($2 == "dev" && $3 == "dummy0" && sink == 1)' sink="$dummy_sink"
 }
 dummy_sink=0
-if "${device[@]}" ip -details link show dummy0 | grep -qw dummy; then dummy_sink=1; fi
+if "${device[@]}" test -d /sys/devices/virtual/net/dummy0; then dummy_sink=1; fi
 for ((i=0; i<15; i++)); do
   routes=$("${device[@]}" ip route show table all)
   routes6=$("${device[@]}" ip -6 route show table all)
@@ -77,11 +78,15 @@ if [[ -n "$defaults" ]]; then printf 'Unexpected guest default route: %s\n' "$de
 test "$("${device[@]}" settings get global airplane_mode_on | tr -d '\r')" = 1
 # Prove the guest shell works and reject a missing tool as a denial.
 "${device[@]}" 'toybox nc --help >/dev/null 2>&1'
-if timeout 6 "${device[@]}" 'toybox nc -w 2 192.0.2.1 443 </dev/null'; then
-  echo 'Unexpected off-device connection'; exit 1
-else
-  rc=$?; test "$rc" -eq 1
-fi
+for target in 192.0.2.1 10.0.2.2; do
+  if refusal=$(timeout 6 "${device[@]}" "toybox nc -w 2 $target 443 </dev/null" 2>&1); then
+    echo 'Unexpected off-device connection'; exit 1
+  else
+    rc=$?; printf '%s\n' "$refusal"
+    test "$rc" -eq 1
+    grep -Eqi 'network is unreachable|no route to host' <<< "$refusal"
+  fi
+done
 marker=/data/local/tmp/permission-baseline-marker
 "${device[@]}" "test ! -e $marker"
 if [[ "$phase" = seed ]]; then
