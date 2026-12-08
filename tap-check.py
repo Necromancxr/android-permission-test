@@ -242,16 +242,30 @@ def tunnel_off():
             time.sleep(0.5)
             continue
         stage = "tunnel row"
-        rows = [n for n in screen if n.get("package") == APP and n.get("clickable") == "true"
-                and nodes_for(n.iter("node"), APP, "ChatGPT connection", "agent:chatgpt")]
-        require(len(rows) <= 1)
-        if rows:
-            stage = "tunnel status"
-            labels = {v.strip() for n in rows[0].iter("node") if n.get("package") == APP
-                      for key in ("text", "content-desc") for v in n.get(key, "").splitlines() if v.strip()}
-            if labels == {"ChatGPT connection", "Not configured"}:
-                return
-            require(labels <= {"ChatGPT connection"})
+        chat = nodes_for(screen, APP, "ChatGPT connection")
+        local = nodes_for(screen, APP, "Local MCP")
+        absent = nodes_for(screen, APP, "Not configured")
+        shape = tuple(min(len(items), 2) for items in (chat, local, absent))
+        print("Connection page labels %d %d %d" % shape, flush=True)
+        if len(chat) == 1 and local:
+            # Compose may attach the click action to a wrapper. Bind the status to
+            # the whole ChatGPT row, never to its peer or to an isolated subtitle.
+            parents = {child: parent for parent in screen for child in parent}
+            row = chat[0]
+            while row is not None and row.get("package") == APP:
+                children = list(row.iter("node"))
+                if any(node in children for node in local):
+                    break
+                values = {v.strip() for node in children for key in ("text", "content-desc")
+                          for v in node.get(key, "").splitlines() if v.strip()}
+                require(values <= {"ChatGPT connection", "Not configured"})
+                owner = parents.get(row)
+                if (owner is not None and any(peer in owner.iter("node") for peer in local)
+                        and values == {"ChatGPT connection", "Not configured"}):
+                    require(all(node.get("package") == APP for node in children))
+                    stage = "tunnel status"
+                    return
+                row = owner
         time.sleep(0.5)
     raise ValueError("No positive tunnel-off observation")
 
