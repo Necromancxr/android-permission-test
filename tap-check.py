@@ -248,7 +248,7 @@ def tunnel_off():
         if rows:
             stage = "tunnel status"
             labels = {v.strip() for n in rows[0].iter("node") if n.get("package") == APP
-                      for v in n.get("text", "").splitlines() if v.strip()}
+                      for key in ("text", "content-desc") for v in n.get(key, "").splitlines() if v.strip()}
             if labels == {"ChatGPT connection", "Not configured"}:
                 return
             require(labels <= {"ChatGPT connection"})
