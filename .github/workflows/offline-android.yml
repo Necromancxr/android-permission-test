@@ -1,5 +1,11 @@
 name: Offline Android qualification
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      trial:
+        description: Test the pinned release without granting optional permissions
+        type: boolean
+        default: false
 permissions: {}
 jobs:
   baseline:
@@ -26,4 +32,6 @@ jobs:
           docker build -t android-baseline:local -f Dockerfile .
       - name: Boot offline, check denial, destroy and boot fresh
         shell: bash
+        env:
+          RELEASE_TRIAL: ${{ inputs.trial }}
         run: bash run-baseline.sh

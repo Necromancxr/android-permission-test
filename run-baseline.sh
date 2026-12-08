@@ -12,8 +12,19 @@ cleanup() {
   rm -f "$disk"
 }
 trap cleanup EXIT
+input_mount=()
+if [[ "${RELEASE_TRIAL:-false}" = true ]]; then
+  apk="$root/fixture.apk"
+  curl --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' \
+    --max-time 120 --max-filesize 40644032 --output "$apk" \
+    'https://github.com/zephyr7030/DroidBridge/releases/download/apk-v0.5.9/droidbridge-0.5.9-arm64-v8a.apk'
+  test "$(stat -c %s "$apk")" = 40644032
+  echo "d003fe2a7aa0d96426310415f7305c66412f46a370e8abbb21d7b4e702b33d24  $apk" | sha256sum --check --status
+  chmod 0444 "$apk"
+fi
 nonce=$(cat /proc/sys/kernel/random/uuid)
 old_uuid=''
+seed_result=0
 for phase in seed fresh; do
   test ! -e "$disk"
   truncate -s 10G "$disk"
@@ -23,6 +34,11 @@ for phase in seed fresh; do
   old_uuid="$uuid"
   sudo mount -o loop,nodev,nosuid "$disk" "$mountpoint"
   sudo chown 65534:65534 "$mountpoint"
+  if [[ "${RELEASE_TRIAL:-false}" = true && "$phase" = seed ]]; then
+    input_mount=(--mount "type=bind,src=$apk,dst=/fixture.apk,readonly")
+  else
+    input_mount=()
+  fi
   # The container gets Android tools and its OS image read-only. No checkout,
   # user home, API token, USB, Git credentials, or host service socket.
   docker create --name "$name" --network none --read-only --cap-drop ALL \
@@ -36,16 +52,18 @@ for phase in seed fresh; do
     --mount "type=bind,src=$ANDROID_SDK_ROOT/platform-tools,dst=/opt/android/platform-tools,readonly" \
     --mount "type=bind,src=$ANDROID_SDK_ROOT/system-images/android-35/default/x86_64,dst=/opt/android/system-images/android-35/default/x86_64,readonly" \
     --env HOME=/work --env ANDROID_SDK_ROOT=/opt/android --env ANDROID_AVD_HOME=/work/avd \
+    "${input_mount[@]}" --env RELEASE_TRIAL="${RELEASE_TRIAL:-false}" \
     --env XDG_RUNTIME_DIR=/work/xdg android-baseline:local "$phase" "$nonce" >/dev/null
   test "$(docker inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}}' "$name")" = 'none true 65534:65534'
   docker start "$name" >/dev/null
   result=$(timeout 9m docker wait "$name") || { docker logs --tail 40 "$name"; exit 1; }
   docker logs --tail 40 "$name"
-  test "$result" = 0
+  if [[ "$phase" = seed ]]; then seed_result=$result; else test "$result" = 0; fi
   docker rm "$name" >/dev/null
   sudo umount "$mountpoint"
   rm "$disk"
   test ! -e "$disk"
   echo "$phase guest stopped; disposable disk removed."
 done
+test "$seed_result" = 0
 printf '%s\n' 'PASS: two offline Android boots; marker read on first disk and absent on fresh disk.'

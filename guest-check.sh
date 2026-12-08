@@ -96,6 +96,9 @@ else
   test "$phase" = fresh
 fi
 echo "$phase: Android 35 x86_64 booted; offline checks and synthetic marker check passed."
+if [[ "${RELEASE_TRIAL:-false}" = true ]]; then
+  bash /release-check.sh "$phase" "$nonce"
+fi
 "$adb" -s emulator-5554 emu kill >/dev/null
 wait "$pid"
 trap - EXIT
