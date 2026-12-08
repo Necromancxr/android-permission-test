@@ -93,7 +93,36 @@ def select_local_setup():
     if nodes_for(screen, APP, "Permissions and connection", "route:SetupChoice"):
         choose(APP, "Next", "setup_choice:continue")
     stage = "runtime ready"
-    choose(APP, "Continue")
+    for _ in range(5):
+        screen = ui()
+        require(nodes_for(screen, APP, "Execution & access", "route:Capabilities"))
+        controls = nodes_for(screen, APP, "Continue")
+        if len(controls) == 1 and controls[0].get("enabled") == "true":
+            tap_node(controls[0])
+            return
+        require(len(controls) <= 1)
+        time.sleep(0.5)
+    raise ValueError("Expected ready capabilities page")
+
+
+def enable_local():
+    screen = ui()
+    require(nodes_for(screen, APP, "Local MCP", "route:MCP") and
+            nodes_for(screen, APP, "http://127.0.0.1:8765/mcp", "mcp:endpoint"))
+    labels = nodes_for(screen, APP, "Enable")
+    require(len(labels) == 1)
+    left, top, right, bottom = map(int, re.findall(r"\d+", labels[0].attrib["bounds"]))
+    switches = []
+    for n in screen:
+        if n.get("package") != APP or n.get("checked") != "false" or n.get("enabled") != "true":
+            continue
+        if n.get("class") != "android.widget.Switch" and n.get("resource-id") != "mcp:enable":
+            continue
+        x, y, far_x, far_y = map(int, re.findall(r"\d+", n.attrib["bounds"]))
+        if x >= right and y <= (top + bottom) // 2 < far_y:
+            switches.append(n)
+    require(len(switches) == 1)
+    tap_node(switches[0])
 
 
 def grant_service():
@@ -221,10 +250,7 @@ def trial():
     shell("am", "start", "-W", "-n", APP + "/.MainActivity")
     select_local_setup()
     stage = "local switch"
-    switches = [n for n in ui() if n.get("package") == APP and
-                (n.get("resource-id") == "mcp:enable" or n.get("class") == "android.widget.Switch")]
-    require(len(switches) == 1 and switches[0].get("checked") == "false")
-    tap_node(switches[0])
+    enable_local()
     nodes = ui()
     for package in ("com.android.permissioncontroller", "com.google.android.permissioncontroller"):
         deny = nodes_for(nodes, package, "Don't allow", "Don’t allow", "com.android.permissioncontroller:id/permission_deny_button")
