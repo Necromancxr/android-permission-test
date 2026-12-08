@@ -8,7 +8,7 @@ pkg=com.droidbridge.standalone
 adb=(/opt/android/platform-tools/adb -s emulator-5554)
 device=("${adb[@]}" shell)
 test "$("${adb[@]}" get-state)" = device
-test "$("${device[@]}" getprop ro.kernel.qemu | tr -d '\r')" = 1
+[[ "$("${device[@]}" getprop ro.boot.qemu | tr -d '\r')" = 1 || "$("${device[@]}" getprop ro.kernel.qemu | tr -d '\r')" = 1 ]]
 packages() { "${device[@]}" pm list packages -3 | tr -d '\r' | sort; }
 access() { "${device[@]}" settings get secure enabled_accessibility_services | tr -d '\r'; }
 baseline_packages=$(packages)
@@ -21,6 +21,8 @@ if [[ "$phase" = fresh ]]; then
 fi
 test "$phase" = seed
 test "$(sha256sum "$apk" | cut -d' ' -f1)" = d003fe2a7aa0d96426310415f7305c66412f46a370e8abbb21d7b4e702b33d24
+"${device[@]}" input keyevent KEYCODE_WAKEUP >/dev/null
+"${device[@]}" wm dismiss-keyguard >/dev/null
 result=$("${adb[@]}" install --no-streaming "$apk")
 grep -Fxq Success <<< "$(tr -d '\r' <<< "$result")"
 echo 'Exact APK installed in emulator without automatic runtime permission grants.'
@@ -45,7 +47,8 @@ fi
 test "$(access)" = "$baseline_access"
 test "$("${device[@]}" cat /data/local/tmp/permission-baseline-marker | tr -d '\r')" = "$nonce"
 "${device[@]}" am force-stop "$pkg"
-if "${device[@]}" pidof "$pkg" >/dev/null; then exit 1; fi
+processes=$("${device[@]}" ps -A -o NAME)
+if grep -Eq '^com\.droidbridge\.standalone([:\r]|$)' <<< "$processes"; then exit 1; fi
 result=$("${adb[@]}" uninstall "$pkg" | tr -d '\r')
 test "$result" = Success
 test "$(packages)" = "$baseline_packages"

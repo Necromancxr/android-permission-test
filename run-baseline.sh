@@ -56,8 +56,23 @@ for phase in seed fresh; do
     --env XDG_RUNTIME_DIR=/work/xdg android-baseline:local "$phase" "$nonce" >/dev/null
   test "$(docker inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}}' "$name")" = 'none true 65534:65534'
   docker start "$name" >/dev/null
-  result=$(timeout 9m docker wait "$name") || { docker logs --tail 40 "$name"; exit 1; }
-  docker logs --tail 40 "$name"
+  result=$(timeout 9m docker wait "$name") || { echo 'Guest observation timed out.'; exit 1; }
+  if [[ "${RELEASE_TRIAL:-false}" = true ]]; then
+    # Do not relay untrusted guest output to a public job log.
+    docker logs "$name" > "$root/guest-output" 2>&1
+    for statement in \
+      "$phase: Android 35 x86_64 booted; offline checks and synthetic marker check passed." \
+      'Exact APK installed in emulator without automatic runtime permission grants.' \
+      'DroidBridge launcher reached the foreground; its process remained alive.' \
+      'Android displayed its permission prompt; no grant issued.' \
+      'Stopped and uninstalled. Package list, Accessibility settings and synthetic marker checked.' \
+      'Fresh guest: package and Accessibility service absent.'; do
+      if grep -Fxq "$statement" "$root/guest-output"; then echo "$statement"; fi
+    done
+    if [[ "$result" != 0 ]]; then echo "$phase guest checks did not complete."; fi
+  else
+    docker logs --tail 40 "$name"
+  fi
   if [[ "$phase" = seed ]]; then seed_result=$result; else test "$result" = 0; fi
   docker rm "$name" >/dev/null
   sudo umount "$mountpoint"
