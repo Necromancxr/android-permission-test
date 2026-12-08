@@ -233,6 +233,43 @@ def grant_service():
     require(service_enabled())
 
 
+def row_words(row):
+    return {line.strip() for node in row.iter("node") for key in ("text", "content-desc")
+            for line in node.get(key, "").splitlines() if line.strip()}
+
+
+def row_matches(row, title, subtitle):
+    # Compose and XML readers can expose the same two labels in one attribute.
+    allowed = {title, subtitle, *(title + sep + subtitle for sep in (" ", ", ", "; "))}
+    words = row_words(row)
+    return (all(n.get("package") == APP for n in row.iter("node")) and words <= allowed
+            and ({title, subtitle} <= words or bool(words & (allowed - {title, subtitle}))))
+
+
+def open_connections():
+    # Home and the destination both say "Agent connection". Only hit the
+    # actual Home action with its local-only summary, safely inside the viewport.
+    for _ in range(5):
+        screen = ui()
+        require(nodes_for(screen, APP, "DroidBridge status", "route:Home") or
+                nodes_for(screen, APP, "Home", "nav:home"))
+        rows = [n for n in screen if n.get("package") == APP and n.get("clickable") == "true"
+                and n.get("enabled") == "true" and any(row_matches(n, "Agent connection", status)
+                    for status in ("Local MCP connected", "Not connected"))]
+        require(len(rows) <= 1)
+        if rows:
+            x, y, right, bottom = bounds(rows[0])
+            if 90 <= y < bottom <= 1080 and bottom - y >= 72 and 0 <= x < right <= 720:
+                print("Home connection row ready", flush=True)
+                tap_node(rows[0])
+                return
+        print("Home connection row " + ("clipped" if rows else "absent"), flush=True)
+        require(any(n.get("package") == APP and n.get("scrollable") == "true" for n in screen))
+        start, end = ("490", "850") if rows and y < 90 else ("850", "490")
+        shell("input", "swipe", "360", start, "360", end, "300")
+    raise ValueError("Home connection action unavailable")
+
+
 def tunnel_off():
     global stage
     for _ in range(4):
@@ -242,27 +279,31 @@ def tunnel_off():
             time.sleep(0.5)
             continue
         stage = "tunnel row"
-        chat = nodes_for(screen, APP, "ChatGPT connection")
-        local = nodes_for(screen, APP, "Local MCP")
+        chat = nodes_for(screen, APP, "ChatGPT connection", "agent:chatgpt",
+                         "ChatGPT connection, Not configured", "ChatGPT connection Not configured",
+                         "ChatGPT connection; Not configured")
+        local = nodes_for(screen, APP, "Local MCP", "agent:local_mcp",
+                          "Local MCP Running", "Local MCP, Running", "Local MCP; Running")
         absent = nodes_for(screen, APP, "Not configured")
         shape = tuple(min(len(items), 2) for items in (chat, local, absent))
         print("Connection page labels %d %d %d" % shape, flush=True)
-        if len(chat) == 1 and local:
+        if chat and local:
             # Compose may attach the click action to a wrapper. Bind the status to
             # the whole ChatGPT row, never to its peer or to an isolated subtitle.
             parents = {child: parent for parent in screen for child in parent}
-            row = chat[0]
+            # A tagged parent and its visible text child can denote one row.
+            tips = [n for n in chat if not any(k in chat for k in list(n.iter("node"))[1:])]
+            if len(tips) != 1:
+                continue
+            row = tips[0]
             while row is not None and row.get("package") == APP:
                 children = list(row.iter("node"))
                 if any(node in children for node in local):
                     break
-                values = {v.strip() for node in children for key in ("text", "content-desc")
-                          for v in node.get(key, "").splitlines() if v.strip()}
-                require(values <= {"ChatGPT connection", "Not configured"})
                 owner = parents.get(row)
                 if (owner is not None and any(peer in owner.iter("node") for peer in local)
-                        and values == {"ChatGPT connection", "Not configured"}):
-                    require(all(node.get("package") == APP for node in children))
+                        and all(n in children for n in chat)
+                        and row_matches(row, "ChatGPT connection", "Not configured")):
                     stage = "tunnel status"
                     return
                 row = owner
@@ -376,7 +417,7 @@ def trial():
     stage = "finish setup"
     choose(APP, "Finish setup", "mcp:finish_setup")
     stage = "open connections"
-    choose(APP, "Agent connection", "home:agent")
+    open_connections()
     tunnel_off()
     stage = "binding"
     local_listener()
