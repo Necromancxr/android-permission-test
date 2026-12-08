@@ -4,6 +4,7 @@ import io
 import json
 import re
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 from http.client import HTTPResponse
@@ -53,12 +54,72 @@ def tap_node(node):
 
 
 def choose(package, *labels):
-    for _ in range(3):
-        nodes = nodes_for(ui(), package, *labels)
+    for attempt in range(5):
+        screen = ui()
+        nodes = nodes_for(screen, package, *labels)
         if nodes:
+            require(len(nodes) == 1)
             tap_node(nodes[0])
             return
+        if attempt >= 1 and package == APP and any(n.get("package") == APP and n.get("scrollable") == "true" for n in screen):
+            shell("input", "swipe", "360", "930", "360", "400", "300")
     raise ValueError("Expected control missing")
+
+
+def grant_service():
+    global stage
+    shell("am", "start", "-W", "-a", "android.settings.ACCESSIBILITY_SETTINGS")
+    choose(SETTINGS, "DroidBridge")
+    stage = "service switch"
+    screen = ui()
+    require(nodes_for(screen, SETTINGS, "DroidBridge", "Use DroidBridge"))
+    switches = [n for n in screen if n.get("package") == SETTINGS and
+                n.get("class") == "android.widget.Switch" and n.get("checked") == "false"]
+    intended = [n for n in switches if "use droidbridge" in
+                (n.get("text", "") + " " + n.get("content-desc", "")).casefold()]
+    if not intended:
+        intended = [n for n in screen if n.get("package") == SETTINGS and
+                    n.get("text") == "Use DroidBridge" and n.get("enabled") == "true"]
+    require(len(intended) == 1)
+    tap_node(intended[0])
+    stage = "named consent"
+    dialog = ui()
+    titles = [n for n in dialog if n.get("package") == SETTINGS and
+              re.fullmatch(r"Allow DroidBridge to have full control of your device\?",
+                           re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", n.get("text", "")).strip(), flags=re.I)]
+    allow = [n for n in dialog if n.get("package") == SETTINGS and n.get("clickable") == "true"
+             and n.get("text", "").casefold() == "allow"]
+    require(len(titles) == 1 and len(allow) == 1)
+    tap_node(allow[0])
+    require(service_enabled())
+
+
+def tunnel_off():
+    screen = ui()
+    rows = [n for n in screen if n.get("package") == APP and n.get("clickable") == "true"
+            and nodes_for(n.iter("node"), APP, "ChatGPT connection", "agent:chatgpt")]
+    require(len(rows) == 1 and nodes_for(rows[0].iter("node"), APP, "Not configured"))
+
+
+def read_http(wire):
+    # Bound the raw bytes before parsing HTTP, including headers and chunk framing.
+    process = subprocess.Popen(ADB + ["shell", "-T", "toybox", "nc", "-w", "7", "127.0.0.1", "8765"],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    timer = threading.Timer(14, process.kill)
+    timer.start()
+    try:
+        process.stdin.write(wire)
+        process.stdin.close()
+        raw = process.stdout.read(524289)
+        require(len(raw) <= 524288)
+        require(process.wait(timeout=2) == 0)
+        return raw
+    finally:
+        timer.cancel()
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        process.stdout.close()
 
 
 def service_enabled():
@@ -100,7 +161,7 @@ def rpc(tool, action, arguments, token=None):
     if token:
         headers.append("Authorization: Bearer " + token)
     wire = ("\r\n".join(headers) + "\r\n\r\n").encode() + data
-    raw = adb("shell", "-T", "toybox", "nc", "-w", "7", "127.0.0.1", "8765", data=wire)
+    raw = read_http(wire)
     response = HTTPResponse(ResponseBytes(raw))
     response.begin()
     if not token:
@@ -123,11 +184,7 @@ def trial():
     require(not service_enabled())
     require("Success" in adb("install", "--no-streaming", "/counter.apk").decode().splitlines())
     # Grant solely through visible Android settings. A restricted-settings refusal ends the test.
-    shell("am", "start", "-W", "-a", "android.settings.ACCESSIBILITY_SETTINGS")
-    choose(SETTINGS, "DroidBridge")
-    choose(SETTINGS, "Use DroidBridge", "com.android.settings:id/switch_bar")
-    choose(SETTINGS, "Allow", "ALLOW")
-    require(service_enabled())
+    grant_service()
     print("Android granted Accessibility through its visible settings.", flush=True)
 
     stage = "setup"
@@ -157,7 +214,7 @@ def trial():
     stage = "tunnel"
     choose(APP, "Finish setup", "mcp:finish_setup")
     choose(APP, "Agent connection", "home:agent")
-    require(nodes_for(ui(), APP, "Not configured"))
+    tunnel_off()
     stage = "binding"
     local_listener()
     stage = "authentication"
@@ -198,6 +255,8 @@ def trial():
     require(not rpc("context", "status", {}, token)[0])
     err, refused = rpc("visual", "interact", args, token)
     require(err and refused.get("code") in ("CAPABILITY_UNAVAILABLE", "PERMISSION_DENIED", "PERMISSION_REQUIRED"))
+    evidence = json.dumps({k:refused[k] for k in ("message","capability","permission","reason","details") if k in refused})
+    require(re.search(r"\b(accessibility([ _.-]service)?|bind_accessibility_service)\b", evidence, re.I))
     time.sleep(1)
     require(count() == "1" and pid == shell("pidof", APP))
     print("Accessibility revoked: same request explicitly refused, same live process, counter still one.", flush=True)
