@@ -234,10 +234,26 @@ def grant_service():
 
 
 def tunnel_off():
-    screen = ui()
-    rows = [n for n in screen if n.get("package") == APP and n.get("clickable") == "true"
-            and nodes_for(n.iter("node"), APP, "ChatGPT connection", "agent:chatgpt")]
-    require(len(rows) == 1 and nodes_for(rows[0].iter("node"), APP, "Not configured"))
+    global stage
+    for _ in range(4):
+        screen = ui()
+        stage = "tunnel page"
+        if not nodes_for(screen, APP, "Agent connection", "route:AgentConnections"):
+            time.sleep(0.5)
+            continue
+        stage = "tunnel row"
+        rows = [n for n in screen if n.get("package") == APP and n.get("clickable") == "true"
+                and nodes_for(n.iter("node"), APP, "ChatGPT connection", "agent:chatgpt")]
+        require(len(rows) <= 1)
+        if rows:
+            stage = "tunnel status"
+            labels = {v.strip() for n in rows[0].iter("node") if n.get("package") == APP
+                      for v in n.get("text", "").splitlines() if v.strip()}
+            if labels == {"ChatGPT connection", "Not configured"}:
+                return
+            require(labels <= {"ChatGPT connection"})
+        time.sleep(0.5)
+    raise ValueError("No positive tunnel-off observation")
 
 
 def read_http(wire):
@@ -343,8 +359,9 @@ def trial():
               re.fullmatch(r"[a-zA-Z0-9_-]{43}", n.get("text", ""))]
     require(len(tokens) == 1)
     token = tokens[0]
-    stage = "tunnel"
+    stage = "finish setup"
     choose(APP, "Finish setup", "mcp:finish_setup")
+    stage = "open connections"
     choose(APP, "Agent connection", "home:agent")
     tunnel_off()
     stage = "binding"
