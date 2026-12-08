@@ -106,24 +106,37 @@ def select_local_setup():
 
 
 def enable_local():
-    screen = ui()
-    require(nodes_for(screen, APP, "Local MCP", "route:MCP"))
+    global stage
     expected = "http://127.0.0.1:8765/mcp"
-    tagged = [n for n in screen if n.get("package") == APP and n.get("resource-id") == "mcp:endpoint"]
     def field_values(row):
         return [line.strip() for n in row.iter("node") if n.get("package") == APP
                 for line in n.get("text", "").splitlines() if line.strip()]
-    if tagged:
-        require(len(tagged) == 1 and field_values(tagged[0]) == ["Endpoint", expected])
+    # The local settings model loads asynchronously. Merely displaying a page
+    # title is insufficient. Never tap while waiting for its data.
+    for _ in range(4):
+        stage = "local title"
+        screen = ui()
+        if not nodes_for(screen, APP, "Local MCP", "route:MCP"):
+            time.sleep(0.5)
+            continue
+        stage = "endpoint field"
+        tagged = [n for n in screen if n.get("package") == APP and n.get("resource-id") == "mcp:endpoint"]
+        if tagged:
+            require(len(tagged) == 1 and sorted(field_values(tagged[0])) == ["Endpoint", expected])
+            break
+        fields = [n for n in screen if n.get("package") == APP and sorted(field_values(n)) == ["Endpoint", expected]]
+        exact = [n for n in fields if not any(c in fields for c in list(n))]
+        if exact:
+            require(len(exact) == 1)
+            break
+        time.sleep(0.5)
     else:
-        # Compose can expose its ListItem semantics without its test identifier.
-        # Accept only a row containing the field title and its sole exact value.
-        fields = [n for n in screen if n.get("package") == APP and
-                  field_values(n) == ["Endpoint", expected]]
-        require(len([n for n in fields if not any(c in fields for c in list(n))]) == 1)
+        raise ValueError("Local page or exact endpoint field missing")
+    stage = "enable label"
     labels = nodes_for(screen, APP, "Enable")
     require(len(labels) == 1)
     left, top, right, bottom = map(int, re.findall(r"\d+", labels[0].attrib["bounds"]))
+    stage = "enable row"
     switches = []
     for n in screen:
         if n.get("package") != APP or n.get("checked") != "false" or n.get("enabled") != "true":
@@ -131,10 +144,15 @@ def enable_local():
         if n.get("class") != "android.widget.Switch" and n.get("resource-id") != "mcp:enable":
             continue
         x, y, far_x, far_y = map(int, re.findall(r"\d+", n.attrib["bounds"]))
-        if x >= right and y <= (top + bottom) // 2 < far_y:
+        # A merged Compose ListItem can carry the label and enclose the switch.
+        # Where label and switch are siblings, both must occupy the same row.
+        inside = n in list(labels[0].iter("node")) and left <= x < far_x <= right and top <= y < far_y <= bottom
+        adjacent = x >= right and y <= (top + bottom) // 2 < far_y
+        if inside or adjacent:
             switches.append(n)
     require(len(switches) == 1)
     tap_node(switches[0])
+    stage = "notification decision"
 
 
 def grant_service():

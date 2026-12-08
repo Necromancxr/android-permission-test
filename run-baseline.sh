@@ -82,7 +82,7 @@ for phase in seed fresh; do
     done
     if [[ "${TAP_TRIAL:-false}" = true ]]; then
       # Only fixed diagnostic names; never display app-supplied exceptions or UI text.
-      grep -Ex 'Test stopped at (grant|service switch|named consent|setup|welcome|local choice|device choice|choice next|runtime ready|local switch|token|tunnel|binding|authentication|observe|tap|revoke|denial|cleanup)' "$root/guest-output" || true
+      grep -Ex 'Test stopped at (grant|service switch|named consent|setup|welcome|local choice|device choice|choice next|runtime ready|local switch|local title|endpoint field|enable label|enable row|notification decision|token|tunnel|binding|authentication|observe|tap|revoke|denial|cleanup)' "$root/guest-output" || true
     fi
     if [[ "$result" != 0 ]]; then echo "$phase guest checks did not complete."; fi
   else
