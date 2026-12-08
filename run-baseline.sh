@@ -29,7 +29,7 @@ for phase in seed fresh; do
     --security-opt no-new-privileges --user 65534:65534 \
     --device /dev/kvm --group-add "$(stat -c %g /dev/kvm)" \
     --pids-limit 768 --memory 6g --memory-swap 6g --cpus 3 \
-    --log-driver local --log-opt max-size=2m --log-opt max-file=1 \
+    --log-driver json-file --log-opt max-size=2m --log-opt max-file=1 \
     --shm-size=128m --tmpfs /tmp:rw,nosuid,nodev,size=256m \
     --mount "type=bind,src=$mountpoint,dst=/work" \
     --mount "type=bind,src=$ANDROID_SDK_ROOT/emulator,dst=/opt/android/emulator,readonly" \

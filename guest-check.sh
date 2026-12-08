@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "Guest check failed at line $LINENO" >&2' ERR
 phase=${1:?}
 nonce=${2:?}
 test "$(id -u)" = 65534
