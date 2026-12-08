@@ -1,0 +1,29 @@
+name: Offline Android qualification
+on: workflow_dispatch
+permissions: {}
+jobs:
+  baseline:
+    if: github.event.repository.private == false && github.repository == 'Necromancxr/android-permission-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - name: Read exact public revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git fetch --quiet --depth=1 https://github.com/Necromancxr/android-permission-test.git "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Prepare official Android SDK image and container
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'emulator' 'system-images;android-35;default;x86_64' > "$RUNNER_TEMP/android-sdk.log" || { tail -c 1600 "$RUNNER_TEMP/android-sdk.log"; exit 1; }
+          test -c /dev/kvm
+          sudo chgrp kvm /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          docker build -t android-baseline:local -f Dockerfile .
+      - name: Boot offline, check denial, destroy and boot fresh
+        shell: bash
+        run: bash run-baseline.sh
