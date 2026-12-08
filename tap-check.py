@@ -42,8 +42,13 @@ def ui():
 
 
 def nodes_for(nodes, package, *labels):
-    return [n for n in nodes if n.get("package") == package and any(
-        n.get(key) in labels for key in ("resource-id", "text", "content-desc"))]
+    # Compose can merge a title and its explanatory text into one accessible label.
+    if package != APP:
+        return [n for n in nodes if n.get("package") == package and any(
+            n.get(key) in labels for key in ("resource-id", "text", "content-desc"))]
+    return [n for n in nodes if n.get("package") == package and
+            (n.get("resource-id") in labels or any(line.strip() in labels
+             for key in ("text", "content-desc") for line in n.get(key, "").splitlines()))]
 
 
 def tap_node(node):
@@ -64,6 +69,31 @@ def choose(package, *labels):
         if attempt >= 1 and package == APP and any(n.get("package") == APP and n.get("scrollable") == "true" for n in screen):
             shell("input", "swipe", "360", "930", "360", "400", "300")
     raise ValueError("Expected control missing")
+
+
+def select_local_setup():
+    global stage
+    stage = "welcome"
+    screen = ui()
+    if nodes_for(screen, APP, "Start setup", "welcome:start_setup"):
+        choose(APP, "Start setup", "welcome:start_setup")
+    stage = "local choice"
+    require(nodes_for(ui(), APP, "Permissions and connection", "route:SetupChoice"))
+    # Choose the agent before selecting the device route: saving the first route
+    # may immediately resume Android's guide on the capabilities page.
+    choose(APP, "Local MCP")
+    stage = "device choice"
+    screen = ui()
+    if not nodes_for(screen, APP, "Accessibility only"):
+        require(any(n.get("package") == APP and n.get("scrollable") == "true" for n in screen))
+        shell("input", "swipe", "360", "410", "360", "940", "300")
+    choose(APP, "Accessibility only")
+    stage = "choice next"
+    screen = ui()
+    if nodes_for(screen, APP, "Permissions and connection", "route:SetupChoice"):
+        choose(APP, "Next", "setup_choice:continue")
+    stage = "runtime ready"
+    choose(APP, "Continue")
 
 
 def grant_service():
@@ -189,11 +219,7 @@ def trial():
 
     stage = "setup"
     shell("am", "start", "-W", "-n", APP + "/.MainActivity")
-    choose(APP, "Start setup", "welcome:start_setup")
-    choose(APP, "Accessibility only")
-    choose(APP, "Local MCP")
-    choose(APP, "Next", "setup_choice:continue")
-    choose(APP, "Continue", "capabilities:enter")
+    select_local_setup()
     stage = "local switch"
     switches = [n for n in ui() if n.get("package") == APP and
                 (n.get("resource-id") == "mcp:enable" or n.get("class") == "android.widget.Switch")]
