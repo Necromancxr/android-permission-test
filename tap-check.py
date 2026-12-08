@@ -58,6 +58,70 @@ def tap_node(node):
     time.sleep(0.6)
 
 
+def bounds(node):
+    match = re.fullmatch(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", node.get("bounds", ""))
+    require(match)
+    return tuple(map(int, match.groups()))
+
+
+def local_enable_switch(screen, label):
+    # Find the smallest app-owned row that includes the label and its trailing
+    # two-state control. Compose may export a semantic switch as a generic View.
+    left, top, right, bottom = bounds(label)
+    parents = {child: parent for parent in screen for child in parent}
+    row = label
+    while row is not None and row.get("package") == APP:
+        kids = list(row.iter("node"))
+        words = {line.strip() for item in kids for key in ("text", "content-desc")
+                 for line in item.get(key, "").splitlines() if line.strip()}
+        switches = [item for item in kids if item.get("checkable") == "true"]
+        if words != {"Enable"} or len(switches) > 1:
+            break
+        if switches:
+            candidate = switches[0]
+            x, y, x2, y2 = bounds(candidate)
+            row_x, row_y, end_x, end_y = bounds(row)
+            require(all(item.get("package") == APP for item in kids))
+            require(candidate.get("resource-id") in (None, "", "mcp:enable"))
+            require(candidate.get("class") in ("android.view.View", "android.widget.Switch",
+                                               "android.widget.CompoundButton"))
+            require(candidate.get("clickable") == "true" and candidate.get("enabled") == "true")
+            require(candidate.get("checked") == "false")
+            require(row_x <= x < x2 <= end_x and row_y <= y < y2 <= end_y)
+            require(y <= (top + bottom) // 2 < y2 and (x+x2) >= (left+right))
+            return candidate
+        row = parents.get(row)
+    raise ValueError("No uniquely labelled switch row")
+
+
+def describe_row(screen, label):
+    # A finite structural diagnostic. Never print text, IDs, bounds or tokens.
+    _, top, right, bottom = bounds(label)
+    parents = {child: parent for parent in screen for child in parent}
+    for n in screen:
+        if n.get("package") != APP:
+            continue
+        x, y, _, y2 = bounds(n)
+        if not (y <= (top + bottom)//2 < y2):
+            continue
+        role = {"android.view.View":"view", "android.widget.Switch":"switch",
+                "android.widget.CompoundButton":"compound"}.get(n.get("class"), "other")
+        bits = "".join("1" if n.get(k) == "true" else "0" for k in
+                       ("checkable", "checked", "clickable", "enabled"))
+        if n is label:
+            relation = "label"
+        elif n in label.iter("node"):
+            relation = "child"
+        elif label in n.iter("node"):
+            relation = "parent"
+        elif parents.get(n) is parents.get(label):
+            relation = "sibling"
+        else:
+            relation = "peer"
+        pos = "right" if x >= right else "overlap"
+        print(f"Local row shape {role} {bits} {relation} {pos}", flush=True)
+
+
 def choose(package, *labels):
     for attempt in range(5):
         screen = ui()
@@ -135,23 +199,9 @@ def enable_local():
     stage = "enable label"
     labels = nodes_for(screen, APP, "Enable")
     require(len(labels) == 1)
-    left, top, right, bottom = map(int, re.findall(r"\d+", labels[0].attrib["bounds"]))
     stage = "enable row"
-    switches = []
-    for n in screen:
-        if n.get("package") != APP or n.get("checked") != "false" or n.get("enabled") != "true":
-            continue
-        if n.get("class") != "android.widget.Switch" and n.get("resource-id") != "mcp:enable":
-            continue
-        x, y, far_x, far_y = map(int, re.findall(r"\d+", n.attrib["bounds"]))
-        # A merged Compose ListItem can carry the label and enclose the switch.
-        # Where label and switch are siblings, both must occupy the same row.
-        inside = n in list(labels[0].iter("node")) and left <= x < far_x <= right and top <= y < far_y <= bottom
-        adjacent = x >= right and y <= (top + bottom) // 2 < far_y
-        if inside or adjacent:
-            switches.append(n)
-    require(len(switches) == 1)
-    tap_node(switches[0])
+    describe_row(screen, labels[0])
+    tap_node(local_enable_switch(screen, labels[0]))
     stage = "notification decision"
 
 
