@@ -6,6 +6,10 @@ on:
         description: Test the pinned release without granting optional permissions
         type: boolean
         default: false
+      tap:
+        description: Run the approved dummy-button grant and revocation test
+        type: boolean
+        default: false
 permissions: {}
 jobs:
   baseline:
@@ -34,4 +38,5 @@ jobs:
         shell: bash
         env:
           RELEASE_TRIAL: ${{ inputs.trial }}
+          TAP_TRIAL: ${{ inputs.tap }}
         run: bash run-baseline.sh

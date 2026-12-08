@@ -6,5 +6,6 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 COPY guest-check.sh /check.sh
 COPY release-check.sh /release-check.sh
+COPY tap-check.py /tap-check.py
 USER 65534:65534
 ENTRYPOINT ["/bin/bash", "/check.sh"]

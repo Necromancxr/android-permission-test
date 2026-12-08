@@ -13,6 +13,10 @@ cleanup() {
 }
 trap cleanup EXIT
 input_mount=()
+if [[ "${TAP_TRIAL:-false}" = true ]]; then
+  test "${RELEASE_TRIAL:-false}" = true
+  bash build-counter.sh "$root"
+fi
 if [[ "${RELEASE_TRIAL:-false}" = true ]]; then
   apk="$root/fixture.apk"
   curl --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' \
@@ -36,6 +40,9 @@ for phase in seed fresh; do
   sudo chown 65534:65534 "$mountpoint"
   if [[ "${RELEASE_TRIAL:-false}" = true && "$phase" = seed ]]; then
     input_mount=(--mount "type=bind,src=$apk,dst=/fixture.apk,readonly")
+    if [[ "${TAP_TRIAL:-false}" = true ]]; then
+      input_mount+=(--mount "type=bind,src=$root/counter.apk,dst=/counter.apk,readonly")
+    fi
   else
     input_mount=()
   fi
@@ -52,7 +59,7 @@ for phase in seed fresh; do
     --mount "type=bind,src=$ANDROID_SDK_ROOT/platform-tools,dst=/opt/android/platform-tools,readonly" \
     --mount "type=bind,src=$ANDROID_SDK_ROOT/system-images/android-35/default/x86_64,dst=/opt/android/system-images/android-35/default/x86_64,readonly" \
     --env HOME=/work --env ANDROID_SDK_ROOT=/opt/android --env ANDROID_AVD_HOME=/work/avd \
-    "${input_mount[@]}" --env RELEASE_TRIAL="${RELEASE_TRIAL:-false}" \
+    "${input_mount[@]}" --env RELEASE_TRIAL="${RELEASE_TRIAL:-false}" --env TAP_TRIAL="${TAP_TRIAL:-false}" \
     --env XDG_RUNTIME_DIR=/work/xdg android-baseline:local "$phase" "$nonce" >/dev/null
   test "$(docker inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}}' "$name")" = 'none true 65534:65534'
   docker start "$name" >/dev/null
@@ -64,11 +71,19 @@ for phase in seed fresh; do
       "$phase: Android 35 x86_64 booted; offline checks and synthetic marker check passed." \
       'Exact APK installed in emulator without automatic runtime permission grants.' \
       'DroidBridge launcher reached the foreground; its process remained alive.' \
+      'Android granted Accessibility through its visible settings.' \
+      'Guest-local listener confirmed; tunnel shown unconfigured; unauthenticated request denied.' \
+      'Authenticated DroidBridge tap changed fixture counter from zero to one.' \
+      'Accessibility revoked: same request explicitly refused, same live process, counter still one.' \
       'Android displayed its permission prompt; no grant issued.' \
       'Stopped and uninstalled. Package list, Accessibility settings and synthetic marker checked.' \
       'Fresh guest: package and Accessibility service absent.'; do
       if grep -Fxq "$statement" "$root/guest-output"; then echo "$statement"; fi
     done
+    if [[ "${TAP_TRIAL:-false}" = true ]]; then
+      # Only fixed diagnostic names; never display app-supplied exceptions or UI text.
+      grep -Ex 'Test stopped at (grant|setup|local switch|token|tunnel|binding|authentication|observe|tap|revoke|denial|cleanup)' "$root/guest-output" || true
+    fi
     if [[ "$result" != 0 ]]; then echo "$phase guest checks did not complete."; fi
   else
     docker logs --tail 40 "$name"

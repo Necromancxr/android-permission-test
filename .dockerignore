@@ -1,4 +1,5 @@
 *
 !guest-check.sh
 !release-check.sh
+!tap-check.py
 !Dockerfile

@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""One emulator, one test-owned target, no arbitrary paths, commands or endpoints."""
+import io
+import json
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from http.client import HTTPResponse
+
+ADB = ["/opt/android/platform-tools/adb", "-s", "emulator-5554"]
+APP = "com.droidbridge.standalone"
+FIX = "org.example.offlinecounter"
+SETTINGS = "com.android.settings"
+SERVICE = APP + "/.execution.android.DroidBridgeAccessibilityService"
+stage = "grant"
+
+
+def require(value):
+    if not value:
+        raise ValueError("Check failed")
+
+
+def adb(*args, data=None, timeout=20):
+    return subprocess.run(ADB + list(args), input=data, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, timeout=timeout, check=True).stdout
+
+
+def shell(*args):
+    return adb("shell", *args).decode().strip()
+
+
+def ui():
+    path = "/data/local/tmp/test-window.xml"
+    shell("rm", "-f", path)
+    shell("uiautomator", "dump", path)
+    try:
+        return list(ET.fromstring(adb("exec-out", "cat", path)).iter("node"))
+    finally:
+        shell("rm", "-f", path)
+
+
+def nodes_for(nodes, package, *labels):
+    return [n for n in nodes if n.get("package") == package and any(
+        n.get(key) in labels for key in ("resource-id", "text", "content-desc"))]
+
+
+def tap_node(node):
+    x, y, right, bottom = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+    require(right > x and bottom > y and node.get("enabled") == "true")
+    shell("input", "tap", str((x + right) // 2), str((y + bottom) // 2))
+    time.sleep(0.6)
+
+
+def choose(package, *labels):
+    for _ in range(3):
+        nodes = nodes_for(ui(), package, *labels)
+        if nodes:
+            tap_node(nodes[0])
+            return
+    raise ValueError("Expected control missing")
+
+
+def service_enabled():
+    enabled = shell("settings", "get", "secure", "enabled_accessibility_services").split(":")
+    return SERVICE in enabled or SERVICE.replace("/.", "/" + APP + ".") in enabled
+
+
+def local_listener():
+    # These tables describe the Android guest, not the host or forwarding process.
+    rows = []
+    for table in ("tcp", "tcp6"):
+        for entry in shell("cat", "/proc/net/" + table).splitlines()[1:]:
+            fields = entry.split()
+            if fields[3] == "0A" and fields[1].endswith(":223D"):
+                rows.append(fields[1])
+    require(rows and all(a in ("0100007F:223D",
+                               "00000000000000000000000001000000:223D",
+                               "0000000000000000FFFF00000100007F:223D") for a in rows))
+
+
+class ResponseBytes:
+    def __init__(self, data):
+        self.data = data
+
+    def makefile(self, *args):
+        return io.BytesIO(self.data)
+
+
+def rpc(tool, action, arguments, token=None):
+    protocol = "2026-07-28"
+    data = json.dumps({"jsonrpc":"2.0", "method":"tools/call", "id":1,
+                       "params":{"name":tool, "arguments":{"action":action,"input":arguments},
+                                 "_meta":{"io.modelcontextprotocol/protocolVersion":protocol,
+                                          "io.modelcontextprotocol/clientCapabilities":{}}}}).encode()
+    headers = ["POST /mcp HTTP/1.1", "Host: 127.0.0.1:8765", "Connection: close",
+               "Content-Type: application/json", "Accept: application/json, text/event-stream",
+               "Mcp-Method: tools/call", "Mcp-Name: " + tool, "MCP-Protocol-Version: " + protocol,
+               "Content-Length: " + str(len(data))]
+    if token:
+        headers.append("Authorization: Bearer " + token)
+    wire = ("\r\n".join(headers) + "\r\n\r\n").encode() + data
+    raw = adb("shell", "-T", "toybox", "nc", "-w", "7", "127.0.0.1", "8765", data=wire)
+    response = HTTPResponse(ResponseBytes(raw))
+    response.begin()
+    if not token:
+        require(response.status in (401, 403))
+        return
+    require(response.status == 200)
+    answer = response.read(524289)
+    require(len(answer) <= 524288)
+    if response.getheader("Content-Type", "").startswith("text/event-stream"):
+        answer = next(line[5:].strip() for line in answer.splitlines() if line.startswith(b"data:"))
+    result = json.loads(answer)["result"]
+    body = result.get("structuredContent")
+    if body is None:
+        body = json.loads(next(c["text"] for c in result["content"] if c["type"] == "text"))
+    return bool(result.get("isError")), body
+
+
+def trial():
+    global stage
+    require(not service_enabled())
+    require("Success" in adb("install", "--no-streaming", "/counter.apk").decode().splitlines())
+    # Grant solely through visible Android settings. A restricted-settings refusal ends the test.
+    shell("am", "start", "-W", "-a", "android.settings.ACCESSIBILITY_SETTINGS")
+    choose(SETTINGS, "DroidBridge")
+    choose(SETTINGS, "Use DroidBridge", "com.android.settings:id/switch_bar")
+    choose(SETTINGS, "Allow", "ALLOW")
+    require(service_enabled())
+    print("Android granted Accessibility through its visible settings.", flush=True)
+
+    stage = "setup"
+    shell("am", "start", "-W", "-n", APP + "/.MainActivity")
+    choose(APP, "Start setup", "welcome:start_setup")
+    choose(APP, "Accessibility only")
+    choose(APP, "Local MCP")
+    choose(APP, "Next", "setup_choice:continue")
+    choose(APP, "Continue", "capabilities:enter")
+    stage = "local switch"
+    switches = [n for n in ui() if n.get("package") == APP and
+                (n.get("resource-id") == "mcp:enable" or n.get("class") == "android.widget.Switch")]
+    require(len(switches) == 1 and switches[0].get("checked") == "false")
+    tap_node(switches[0])
+    nodes = ui()
+    for package in ("com.android.permissioncontroller", "com.google.android.permissioncontroller"):
+        deny = nodes_for(nodes, package, "Don't allow", "Don’t allow", "com.android.permissioncontroller:id/permission_deny_button")
+        if deny:
+            tap_node(deny[0])
+            break
+    stage = "token"
+    choose(APP, "Reveal", "mcp:reveal")
+    tokens = [n.get("text") for n in ui() if n.get("package") == APP and
+              re.fullmatch(r"[a-zA-Z0-9_-]{43}", n.get("text", ""))]
+    require(len(tokens) == 1)
+    token = tokens[0]
+    stage = "tunnel"
+    choose(APP, "Finish setup", "mcp:finish_setup")
+    choose(APP, "Agent connection", "home:agent")
+    require(nodes_for(ui(), APP, "Not configured"))
+    stage = "binding"
+    local_listener()
+    stage = "authentication"
+    rpc("context", "status", {})
+    require(not rpc("context", "status", {}, token)[0])
+    print("Guest-local listener confirmed; tunnel shown unconfigured; unauthenticated request denied.", flush=True)
+    stage = "observe"
+    shell("am", "start", "-W", "-n", FIX + "/.Counter")
+    pid = shell("pidof", APP)
+    require(pid.isdigit())
+    def count():
+        return shell("run-as", FIX, "cat", "files/count")
+    require(count() == "0")
+    err, scene = rpc("visual", "observe", {"include_image":False,"include_nodes":True}, token)
+    require(not err)
+    nodes = [n for n in scene["nodes"] if n.get("package_name") == FIX and
+             n.get("text","").casefold() == "increment test counter"]
+    require(len(nodes) == 1)
+    bounds = nodes[0]["bounds"]
+    args = {"operation":"tap", "target":"coordinate", "observation_id":scene["observation_id"],
+            "x":(bounds["left"]+bounds["right"])//2,"y":(bounds["top"]+bounds["bottom"])//2}
+    stage = "tap"
+    require(not rpc("visual", "interact", args, token)[0])
+    for _ in range(10):
+        if count() == "1":
+            break
+        time.sleep(0.2)
+    require(count() == "1")
+    print("Authenticated DroidBridge tap changed fixture counter from zero to one.", flush=True)
+    stage = "revoke"
+    # Remove exactly the previously granted service. Never edit another user's settings.
+    current = shell("settings", "get", "secure", "enabled_accessibility_services")
+    require(current in (SERVICE, SERVICE.replace("/.", "/" + APP + ".")))
+    shell("settings", "delete", "secure", "enabled_accessibility_services")
+    time.sleep(2)
+    require(not service_enabled() and pid == shell("pidof", APP))
+    stage = "denial"
+    require(not rpc("context", "status", {}, token)[0])
+    err, refused = rpc("visual", "interact", args, token)
+    require(err and refused.get("code") in ("CAPABILITY_UNAVAILABLE", "PERMISSION_DENIED", "PERMISSION_REQUIRED"))
+    time.sleep(1)
+    require(count() == "1" and pid == shell("pidof", APP))
+    print("Accessibility revoked: same request explicitly refused, same live process, counter still one.", flush=True)
+    stage = "cleanup"
+    require("Success" in adb("uninstall", FIX).decode().splitlines())
+
+
+if __name__ == "__main__":
+    try:
+        trial()
+    except Exception:
+        print("Test stopped at " + stage, flush=True)
+        raise SystemExit(1)

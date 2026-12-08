@@ -16,6 +16,7 @@ baseline_access=$(access)
 [[ "$baseline_packages" != *"$pkg"* && "$baseline_access" != *"$pkg"* ]]
 if [[ "$phase" = fresh ]]; then
   test ! -e "$apk"
+  [[ "$baseline_packages" != *"org.example.offlinecounter"* ]]
   echo 'Fresh guest: package and Accessibility service absent.'
   exit 0
 fi
@@ -45,6 +46,9 @@ else
   echo 'Foreground screen could not be attributed to the app or system permission dialog.'; exit 1
 fi
 test "$(access)" = "$baseline_access"
+if [[ "${TAP_TRIAL:-false}" = true ]]; then
+  python3 /tap-check.py
+fi
 test "$("${device[@]}" cat /data/local/tmp/permission-baseline-marker | tr -d '\r')" = "$nonce"
 "${device[@]}" am force-stop "$pkg"
 processes=$("${device[@]}" ps -A -o NAME)
