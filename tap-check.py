@@ -107,8 +107,20 @@ def select_local_setup():
 
 def enable_local():
     screen = ui()
-    require(nodes_for(screen, APP, "Local MCP", "route:MCP") and
-            nodes_for(screen, APP, "http://127.0.0.1:8765/mcp", "mcp:endpoint"))
+    require(nodes_for(screen, APP, "Local MCP", "route:MCP"))
+    expected = "http://127.0.0.1:8765/mcp"
+    tagged = [n for n in screen if n.get("package") == APP and n.get("resource-id") == "mcp:endpoint"]
+    def field_values(row):
+        return [line.strip() for n in row.iter("node") if n.get("package") == APP
+                for line in n.get("text", "").splitlines() if line.strip()]
+    if tagged:
+        require(len(tagged) == 1 and field_values(tagged[0]) == ["Endpoint", expected])
+    else:
+        # Compose can expose its ListItem semantics without its test identifier.
+        # Accept only a row containing the field title and its sole exact value.
+        fields = [n for n in screen if n.get("package") == APP and
+                  field_values(n) == ["Endpoint", expected]]
+        require(len([n for n in fields if not any(c in fields for c in list(n))]) == 1)
     labels = nodes_for(screen, APP, "Enable")
     require(len(labels) == 1)
     left, top, right, bottom = map(int, re.findall(r"\d+", labels[0].attrib["bounds"]))
