@@ -16,7 +16,7 @@ nonce=$(cat /proc/sys/kernel/random/uuid)
 old_uuid=''
 for phase in seed fresh; do
   test ! -e "$disk"
-  truncate -s 6G "$disk"
+  truncate -s 10G "$disk"
   mkfs.ext4 -q -F -m 0 "$disk"
   uuid=$(blkid -s UUID -o value "$disk")
   test -n "$uuid" && test "$old_uuid" != "$uuid"

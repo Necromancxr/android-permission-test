@@ -12,7 +12,7 @@ with socket.socket() as client:
     assert client.connect_ex(('192.0.2.1', 443)) == errno.ENETUNREACH
 assert os.statvfs('/').f_flag & os.ST_RDONLY
 s = os.statvfs('/work')
-assert s.f_blocks * s.f_frsize <= 6 * 1024**3
+assert s.f_blocks * s.f_frsize <= 10 * 1024**3
 print('Unprivileged emulator envelope: loopback only; outward connect denied; read-only root; capped work disk.', flush=True)
 PY
 mkdir -p "$ANDROID_AVD_HOME/baseline.avd" "$HOME/.android" "$XDG_RUNTIME_DIR"
