@@ -59,13 +59,21 @@ test "$("${device[@]}" getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
 "${device[@]}" cmd connectivity airplane-mode enable
 "${device[@]}" svc wifi disable
 "${device[@]}" svc data disable
+real_defaults() {
+  # Android netd keeps a default route to its dummy interface even offline.
+  # Accept that sink only after checking the interface type in the guest.
+  awk '$1 == "default" && !($2 == "dev" && $3 == "dummy0" && sink == 1)' sink="$dummy_sink"
+}
+dummy_sink=0
+if "${device[@]}" ip -details link show dummy0 | grep -qw dummy; then dummy_sink=1; fi
 for ((i=0; i<15; i++)); do
   routes=$("${device[@]}" ip route show table all)
   routes6=$("${device[@]}" ip -6 route show table all)
-  if ! grep -qE '^default via |^default dev ' <<< "$routes"$'\n'"$routes6"; then break; fi
+  defaults=$(real_defaults <<< "$routes"$'\n'"$routes6")
+  if [[ -z "$defaults" ]]; then break; fi
   sleep 1
 done
-if grep -qE '^default via |^default dev ' <<< "$routes"$'\n'"$routes6"; then echo 'Guest still has a default route'; exit 1; fi
+if [[ -n "$defaults" ]]; then printf 'Unexpected guest default route: %s\n' "$defaults"; exit 1; fi
 test "$("${device[@]}" settings get global airplane_mode_on | tr -d '\r')" = 1
 # Prove the guest shell works and reject a missing tool as a denial.
 "${device[@]}" 'toybox nc --help >/dev/null 2>&1'
